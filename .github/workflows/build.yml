@@ -72,15 +72,15 @@ jobs:
               obj(f"{A}/objmodels/vehicles/{sys}.obj", boxes)
               def wheel(x, z): return {"pos": [x, tires, z], "types": ["ground_wheel"], "minValue": 0.0, "maxValue": 1.0}
               jw(f"{A}/jsondefs/vehicles/{sys}.json", {
-                "general": {"name": name, "description": desc, "type": "car",
+                "general": {"name": name, "description": desc,
                             "customTabGroups": ["Street Cars"],
                             "materialLists": [["minecraft:iron_ingot:24", "minecraft:glass:4"]]},
-                "motorized": {"emptyMass": mass, "fuelCapacity": fuel, "defaultFuelQty": fuel//2,
+                "motorized": {"litVariable": "running_light", "panel": "mts:default_car",
                               "brakingFactor": 1.0, "hasRunningLights": True, "hasHeadlights": True,
                               "hasTurnSignals": True, "isFrontWheelDrive": True},
                 "car": {"isFrontWheelDrive": True, "axleRatio": 3.55, "dragCoefficient": 0.35},
                 "rendering": {"modelType": "OBJ"},
-                "definitions": [{"subName": "", "name": name, "description": desc}],
+                "definitions": [{"subName": "", "name": name, "description": desc, "extraMaterialLists": [[]]}],
                 "collisionGroups": [{"collisionTypes": ["BLOCK", "ENTITY", "VEHICLE"],
                     "collisions": [{"pos": [0, 0.9, 0], "width": w_x*2+0.4, "height": 1.2}]}],
                 "parts": [
