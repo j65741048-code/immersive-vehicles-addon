@@ -1,10 +1,8 @@
 // Immersive Vehicles addon "Street Cars" (2 cars + own creative tab) - NeoForge 1.21.1
-// Self-contained: `gradle packJar` generates the pack (JSON, OBJ models, textures) and zips it
-// into build/libs/streetcars-1.0.0.jar. Put that jar in your /mods folder (needs Immersive Vehicles
-// + the MTS official pack, which provides the default_car panel, wheels and engines).
+// `gradle packJar` generates the pack and zips it to build/libs/streetcars-1.0.0.jar
 import groovy.json.JsonOutput
-import java.util.zip.CRC32
-import java.util.zip.DeflaterOutputStream
+import javax.imageio.ImageIO
+import java.awt.image.BufferedImage
 
 plugins {
     id 'base'
@@ -12,19 +10,160 @@ plugins {
 
 version = '1.0.0'
 
+void putText(File f, String s) {
+    f.parentFile.mkdirs()
+    f.setText(s, 'UTF-8')
+}
+
+void putJson(File f, Object o) {
+    putText(f, JsonOutput.prettyPrint(JsonOutput.toJson(o)))
+}
+
+String num(Object v) {
+    return String.format(Locale.ROOT, '%.4f', ((Number) v).doubleValue())
+}
+
+// Row of flat colour swatches, 16x16 px each
+void putTexture(File f, List colors) {
+    f.parentFile.mkdirs()
+    int sw = 16
+    BufferedImage img = new BufferedImage(sw * colors.size(), sw, BufferedImage.TYPE_INT_RGB)
+    for (int i = 0; i < colors.size(); i++) {
+        List c = (List) colors.get(i)
+        int r = ((Number) c.get(0)).intValue()
+        int g = ((Number) c.get(1)).intValue()
+        int b = ((Number) c.get(2)).intValue()
+        int rgb = (r << 16) | (g << 8) | b
+        for (int x = 0; x < sw; x++) {
+            for (int y = 0; y < sw; y++) {
+                img.setRGB(i * sw + x, y, rgb)
+            }
+        }
+    }
+    ImageIO.write(img, 'png', f)
+}
+
+// Boxes -> triangulated OBJ with faces as v/vt/vn (required by the MTS OBJ parser)
+String buildObj(List boxes) {
+    StringBuilder sb = new StringBuilder()
+    for (int i = 0; i < 4; i++) {
+        sb.append('vt ').append(num((i + 0.5d) / 4.0d)).append(' 0.5\n')
+    }
+    List normals = ['0 0 -1', '0 0 1', '0 -1 0', '0 1 0', '-1 0 0', '1 0 0']
+    for (int i = 0; i < normals.size(); i++) {
+        sb.append('vn ').append(normals.get(i)).append('\n')
+    }
+    sb.append('o body\n')
+    List quads = [[1, 4, 3, 2], [5, 6, 7, 8], [1, 2, 6, 5], [4, 8, 7, 3], [1, 5, 8, 4], [2, 3, 7, 6]]
+    List tris = [[0, 1, 2], [0, 2, 3]]
+    int base = 0
+    for (int bi = 0; bi < boxes.size(); bi++) {
+        List b = (List) boxes.get(bi)
+        double x0 = ((Number) b.get(0)).doubleValue()
+        double x1 = ((Number) b.get(1)).doubleValue()
+        double y0 = ((Number) b.get(2)).doubleValue()
+        double y1 = ((Number) b.get(3)).doubleValue()
+        double z0 = ((Number) b.get(4)).doubleValue()
+        double z1 = ((Number) b.get(5)).doubleValue()
+        int sw = ((Number) b.get(6)).intValue()
+        List p = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                  [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]
+        for (int vi = 0; vi < p.size(); vi++) {
+            List v = (List) p.get(vi)
+            sb.append('v ').append(num(v.get(0))).append(' ').append(num(v.get(1))).append(' ').append(num(v.get(2))).append('\n')
+        }
+        for (int fi = 0; fi < quads.size(); fi++) {
+            List q = (List) quads.get(fi)
+            for (int ti = 0; ti < tris.size(); ti++) {
+                List t = (List) tris.get(ti)
+                sb.append('f')
+                for (int k = 0; k < 3; k++) {
+                    int idx = ((Number) q.get(((Number) t.get(k)).intValue())).intValue()
+                    sb.append(' ').append(base + idx).append('/').append(sw + 1).append('/').append(fi + 1)
+                }
+                sb.append('\n')
+            }
+        }
+        base += 8
+    }
+    return sb.toString()
+}
+
+Map wheel(double x, double z) {
+    return [pos: [x, 0.35d, z], types: ['ground_wheel'], minValue: 0.0d, maxValue: 1.0d]
+}
+
+void makeCar(File assets, String sys, String carName, String carDesc, List bodyColor, List boxes,
+             double wx, double wzf, double wzr, double seatZ) {
+    putTexture(new File(assets, 'textures/vehicles/' + sys + '.png'),
+            [bodyColor, [120, 170, 200], [30, 30, 30], [240, 240, 200]])
+    putTexture(new File(assets, 'textures/items/vehicles/' + sys + '.png'),
+            [bodyColor, bodyColor, bodyColor, bodyColor])
+    putText(new File(assets, 'objmodels/vehicles/' + sys + '.obj'), buildObj(boxes))
+
+    Map general = new LinkedHashMap()
+    general.put('name', carName)
+    general.put('description', carDesc)
+    general.put('customTabGroups', ['Street Cars'])
+    general.put('materialLists', [['minecraft:iron_ingot:24', 'minecraft:glass:4']])
+
+    Map motorized = new LinkedHashMap()
+    motorized.put('litVariable', 'running_light')
+    motorized.put('panel', 'mts:default_car')
+    motorized.put('hasRunningLights', true)
+    motorized.put('hasHeadlights', true)
+    motorized.put('hasTurnSignals', true)
+    motorized.put('isFrontWheelDrive', true)
+
+    Map definition = new LinkedHashMap()
+    definition.put('subName', '')
+    definition.put('name', carName)
+    definition.put('description', carDesc)
+    definition.put('extraMaterialLists', [[]])
+
+    Map box = new LinkedHashMap()
+    box.put('pos', [0.0d, 0.9d, 0.0d])
+    box.put('width', wx * 2 + 0.4d)
+    box.put('height', 1.2d)
+    Map group = new LinkedHashMap()
+    group.put('collisionTypes', ['BLOCK', 'ENTITY', 'VEHICLE'])
+    group.put('collisions', [box])
+
+    Map seat1 = new LinkedHashMap()
+    seat1.put('pos', [0.45d, 0.55d, seatZ])
+    seat1.put('types', ['seat'])
+    seat1.put('isController', true)
+    Map seat2 = new LinkedHashMap()
+    seat2.put('pos', [-0.45d, 0.55d, seatZ])
+    seat2.put('types', ['seat'])
+    Map engine = new LinkedHashMap()
+    engine.put('pos', [0.0d, 0.5d, wzf + 0.9d])
+    engine.put('types', ['engine_car'])
+    engine.put('minValue', 0)
+    engine.put('maxValue', 1)
+
+    Map veh = new LinkedHashMap()
+    veh.put('general', general)
+    veh.put('motorized', motorized)
+    veh.put('rendering', [modelType: 'OBJ'])
+    veh.put('definitions', [definition])
+    veh.put('collisionGroups', [group])
+    veh.put('parts', [seat1, seat2, engine, wheel(wx, wzf), wheel(-wx, wzf), wheel(wx, wzr), wheel(-wx, wzr)])
+    putJson(new File(assets, 'jsondefs/vehicles/' + sys + '.json'), veh)
+}
+
 tasks.register('generatePack') {
-    def outDir = layout.buildDirectory.dir('pack').get().asFile
+    File outDir = layout.buildDirectory.dir('pack').get().asFile
     outputs.dir(outDir)
     doLast {
-        def ID = 'streetcars'
-        outDir.deleteDir()
-        def A = new File(outDir, "assets/${ID}")
+        try {
+            System.setProperty('java.awt.headless', 'true')
+            if (outDir.exists()) {
+                outDir.deleteDir()
+            }
+            File assets = new File(outDir, 'assets/streetcars')
 
-        def putText = { File f, String s -> f.parentFile.mkdirs(); f.text = s }
-        def putJson = { File f, Object o -> putText(f, JsonOutput.prettyPrint(JsonOutput.toJson(o))) }
-
-        // ---- NeoForge metadata (no code) so the jar is accepted in /mods ----
-        putText(new File(outDir, 'META-INF/neoforge.mods.toml'), '''modLoader="lowcodefml"
+            putText(new File(outDir, 'META-INF/neoforge.mods.toml'), '''modLoader="lowcodefml"
 loaderVersion="[1,)"
 license="MIT"
 
@@ -34,132 +173,33 @@ version="1.0.0"
 displayName="Street Cars (Immersive Vehicles addon)"
 ''')
 
-        // ---- Pack definition: own creative tab + side tab for the cars ----
-        putJson(new File(A, 'packdefinition.json'), [
-            packID: ID,
-            packName: 'Street Cars',
-            fileStructure: 0,
-            packItem: 'hatchback',
-            customInventoryTabs: [[name: 'Street Cars', itemIcon: 'hatchback']]
-        ])
+            Map tab = new LinkedHashMap()
+            tab.put('name', 'Street Cars')
+            tab.put('itemIcon', 'hatchback')
+            Map packDef = new LinkedHashMap()
+            packDef.put('packID', 'streetcars')
+            packDef.put('packName', 'Street Cars')
+            packDef.put('fileStructure', 0)
+            packDef.put('packItem', 'hatchback')
+            packDef.put('customInventoryTabs', [tab])
+            putJson(new File(assets, 'packdefinition.json'), packDef)
 
-        // ---- PNG: row of flat colour swatches (body, glass, trim, light) ----
-        def png = { File f, List colors ->
-            int sw = 16
-            def raw = new ByteArrayOutputStream()
-            for (int y = 0; y < sw; y++) {
-                raw.write(0)
-                colors.each { c -> for (int x = 0; x < sw; x++) { raw.write((int) c[0]); raw.write((int) c[1]); raw.write((int) c[2]) } }
-            }
-            def zbuf = new ByteArrayOutputStream()
-            def dos = new DeflaterOutputStream(zbuf)
-            dos.write(raw.toByteArray())
-            dos.close()
-            def chunk = { String type, byte[] data ->
-                def b = new ByteArrayOutputStream()
-                def d = new DataOutputStream(b)
-                byte[] t = type.getBytes('US-ASCII')
-                d.writeInt(data.length)
-                d.write(t)
-                d.write(data)
-                def crc = new CRC32()
-                crc.update(t)
-                crc.update(data)
-                d.writeInt((int) crc.getValue())
-                return b.toByteArray()
-            }
-            def hdr = new ByteArrayOutputStream()
-            def hd = new DataOutputStream(hdr)
-            hd.writeInt(sw * colors.size())
-            hd.writeInt(sw)
-            hd.write(8); hd.write(2); hd.write(0); hd.write(0); hd.write(0)
-            def out = new ByteArrayOutputStream()
-            [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A].each { out.write(it) }
-            out.write(chunk('IHDR', hdr.toByteArray()))
-            out.write(chunk('IDAT', zbuf.toByteArray()))
-            out.write(chunk('IEND', new byte[0]))
-            f.parentFile.mkdirs()
-            f.bytes = out.toByteArray()
+            // Swatches: 0 body, 1 glass, 2 trim, 3 light
+            makeCar(assets, 'hatchback', 'Street Hatchback', 'Small, efficient city car.', [200, 40, 40], [
+                    [-0.85, 0.85, 0.30, 0.95, -1.90, 1.90, 0],
+                    [-0.78, 0.78, 0.95, 1.45, -1.20, 0.90, 1],
+                    [-0.88, 0.88, 0.30, 0.45, -1.95, 1.95, 2]
+            ], 0.75d, 1.2d, -1.2d, 0.1d)
+
+            makeCar(assets, 'coupe', 'Street Coupe', 'Low, fast two-door coupe.', [30, 80, 200], [
+                    [-0.90, 0.90, 0.25, 0.70, -2.20, 2.20, 0],
+                    [-0.80, 0.80, 0.70, 1.10, -1.00, 0.80, 1],
+                    [-0.92, 0.92, 0.25, 0.38, -2.25, 2.25, 2],
+                    [-0.70, 0.70, 0.40, 0.55, 2.20, 2.25, 3]
+            ], 0.80d, 1.4d, -1.4d, -0.1d)
+        } catch (Throwable t) {
+            throw new GradleException('Pack generation failed: ' + t.toString(), t)
         }
-
-        // ---- OBJ: triangulated boxes, faces in v/vt/vn form (required by the MTS parser) ----
-        def obj = { File f, List boxes ->
-            def sb = new StringBuilder()
-            int n = 4
-            for (int i = 0; i < n; i++) {
-                sb << String.format(Locale.ROOT, 'vt %.4f 0.5\n', (i + 0.5d) / n)
-            }
-            [[0, 0, -1], [0, 0, 1], [0, -1, 0], [0, 1, 0], [-1, 0, 0], [1, 0, 0]].each { nr ->
-                sb << "vn ${nr[0]}.0 ${nr[1]}.0 ${nr[2]}.0\n"
-            }
-            sb << 'o body\n'
-            int base = 0
-            def quads = [[1, 4, 3, 2], [5, 6, 7, 8], [1, 2, 6, 5], [4, 8, 7, 3], [1, 5, 8, 4], [2, 3, 7, 6]]
-            boxes.each { b ->
-                double x0 = b[0], x1 = b[1], y0 = b[2], y1 = b[3], z0 = b[4], z1 = b[5]
-                int sw = (int) b[6]
-                def p = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
-                         [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]
-                p.each { v -> sb << String.format(Locale.ROOT, 'v %.4f %.4f %.4f\n', (double) v[0], (double) v[1], (double) v[2]) }
-                quads.eachWithIndex { q, fi ->
-                    [[q[0], q[1], q[2]], [q[0], q[2], q[3]]].each { tri ->
-                        sb << 'f ' + tri.collect { vi -> "${base + vi}/${sw + 1}/${fi + 1}" }.join(' ') + '\n'
-                    }
-                }
-                base += 8
-            }
-            putText(f, sb.toString())
-        }
-
-        // ---- One car: textures, model and vehicle JSON ----
-        def car = { String sys, String name, String desc, List body, List boxes, double wx, double wzf, double wzr, double seatZ ->
-            png(new File(A, "textures/vehicles/${sys}.png"), [body, [120, 170, 200], [30, 30, 30], [240, 240, 200]])
-            png(new File(A, "textures/items/vehicles/${sys}.png"), [body, body, body, body])
-            obj(new File(A, "objmodels/vehicles/${sys}.obj"), boxes)
-            def wheel = { double x, double z -> [pos: [x, 0.35d, z], types: ['ground_wheel'], minValue: 0.0d, maxValue: 1.0d] }
-            putJson(new File(A, "jsondefs/vehicles/${sys}.json"), [
-                general: [
-                    name: name,
-                    description: desc,
-                    customTabGroups: ['Street Cars'],
-                    materialLists: [['minecraft:iron_ingot:24', 'minecraft:glass:4']]
-                ],
-                motorized: [
-                    litVariable: 'running_light',
-                    panel: 'mts:default_car',
-                    hasRunningLights: true,
-                    hasHeadlights: true,
-                    hasTurnSignals: true,
-                    isFrontWheelDrive: true
-                ],
-                rendering: [modelType: 'OBJ'],
-                definitions: [[subName: '', name: name, description: desc, extraMaterialLists: [[]]]],
-                collisionGroups: [[
-                    collisionTypes: ['BLOCK', 'ENTITY', 'VEHICLE'],
-                    collisions: [[pos: [0.0d, 0.9d, 0.0d], width: wx * 2 + 0.4d, height: 1.2d]]
-                ]],
-                parts: [
-                    [pos: [0.45d, 0.55d, seatZ], types: ['seat'], isController: true],
-                    [pos: [-0.45d, 0.55d, seatZ], types: ['seat']],
-                    [pos: [0.0d, 0.5d, wzf + 0.9d], types: ['engine_car'], minValue: 0, maxValue: 1],
-                    wheel(wx, wzf), wheel(-wx, wzf), wheel(wx, wzr), wheel(-wx, wzr)
-                ]
-            ])
-        }
-
-        // Swatches: 0 body, 1 glass, 2 trim, 3 light
-        car('hatchback', 'Street Hatchback', 'Small, efficient city car.', [200, 40, 40], [
-            [-0.85, 0.85, 0.30, 0.95, -1.90, 1.90, 0],
-            [-0.78, 0.78, 0.95, 1.45, -1.20, 0.90, 1],
-            [-0.88, 0.88, 0.30, 0.45, -1.95, 1.95, 2]
-        ], 0.75d, 1.2d, -1.2d, 0.1d)
-
-        car('coupe', 'Street Coupe', 'Low, fast two-door coupe.', [30, 80, 200], [
-            [-0.90, 0.90, 0.25, 0.70, -2.20, 2.20, 0],
-            [-0.80, 0.80, 0.70, 1.10, -1.00, 0.80, 1],
-            [-0.92, 0.92, 0.25, 0.38, -2.25, 2.25, 2],
-            [-0.70, 0.70, 0.40, 0.55, 2.20, 2.25, 3]
-        ], 0.80d, 1.4d, -1.4d, -0.1d)
     }
 }
 
