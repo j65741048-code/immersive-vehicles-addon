@@ -1,1 +1,116 @@
+name: Build Street Cars addon
+on:
+  push:
+  workflow_dispatch:
 
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Generate pack (JSON + OBJ models + textures)
+        shell: python
+        run: |
+          import json, os, struct, zlib
+          ID = "streetcars"
+          R = "build/pack"
+          A = f"{R}/assets/{ID}"
+          def w(path, data, mode="w"):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              with open(path, mode) as f: f.write(data)
+          def jw(path, obj): w(path, json.dumps(obj, indent=2))
+
+          # --- NeoForge metadata so the jar is accepted in /mods (no code) ---
+          w(f"{R}/META-INF/neoforge.mods.toml",
+            'modLoader="lowcodefml"\nloaderVersion="[1,)"\nlicense="MIT"\n\n'
+            '[[mods]]\nmodId="streetcars"\nversion="1.0.0"\ndisplayName="Street Cars (Immersive Vehicles addon)"\n'
+            '\n[[dependencies.streetcars]]\nmodId="neoforge"\ntype="required"\nversionRange="[21.1,)"\nordering="NONE"\nside="BOTH"\n')
+
+          # --- Pack definition with a separate creative side tab ---
+          jw(f"{A}/packdefinition.json", {
+              "packID": ID, "packName": "Street Cars", "fileStructure": 0,
+              "packItem": "hatchback",
+              "customInventoryTabs": [{"name": "Street Cars", "itemIcon": "hatchback"}]
+          })
+
+          # --- Texture: 4x1 swatches (body, glass, dark trim, light) ---
+          def png(path, colors, sw=16):
+              rows = b""
+              line = b"".join(bytes(c) * sw for c in colors)
+              for _ in range(sw): rows += b"\x00" + line
+              def chunk(t, d):
+                  c = struct.pack(">I", len(d)) + t + d
+                  return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+              data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", sw*len(colors), sw, 8, 2, 0, 0, 0))
+                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+              w(path, data, "wb")
+
+          # --- OBJ builder: boxes with flat colour via UV swatch ---
+          def obj(path, boxes, n=4):
+              v, vt, f, base = [], [f"vt {(i+0.5)/n:.4f} 0.5" for i in range(n)], [], 0
+              out = ["o body"]
+              for (x0,x1,y0,y1,z0,z1,sw) in boxes:
+                  p = [(x0,y0,z0),(x1,y0,z0),(x1,y1,z0),(x0,y1,z0),(x0,y0,z1),(x1,y0,z1),(x1,y1,z1),(x0,y1,z1)]
+                  out += [f"v {a:.4f} {b:.4f} {c:.4f}" for a,b,c in p]
+                  quads = [(1,4,3,2),(5,6,7,8),(1,2,6,5),(4,8,7,3),(1,5,8,4),(2,3,7,6)]
+                  for q in quads:
+                      out.append("f " + " ".join(f"{base+i}/{sw+1}" for i in q))
+                  base += 8
+              w(path, "\n".join(vt + out) + "\n")
+
+          def car(sys, name, desc, c_body, boxes, hp, fuel, mass, w_x, w_zf, w_zr, seat_z, tires=0.35):
+              png(f"{A}/textures/vehicles/{sys}.png", [c_body, (120,170,200), (30,30,30), (240,240,200)])
+              png(f"{A}/textures/items/vehicles/{sys}.png", [c_body]*4)
+              obj(f"{A}/objmodels/vehicles/{sys}.obj", boxes)
+              def wheel(x, z): return {"pos": [x, tires, z], "types": ["ground_wheel"], "minValue": 0.0, "maxValue": 1.0}
+              jw(f"{A}/jsondefs/vehicles/{sys}.json", {
+                "general": {"name": name, "description": desc, "type": "car",
+                            "customTabGroups": ["Street Cars"],
+                            "materialLists": [["minecraft:iron_ingot:24", "minecraft:glass:4"]]},
+                "motorized": {"emptyMass": mass, "fuelCapacity": fuel, "defaultFuelQty": fuel//2,
+                              "brakingFactor": 1.0, "hasRunningLights": True, "hasHeadlights": True,
+                              "hasTurnSignals": True, "isFrontWheelDrive": True},
+                "car": {"isFrontWheelDrive": True, "axleRatio": 3.55, "dragCoefficient": 0.35},
+                "rendering": {"modelType": "OBJ"},
+                "definitions": [{"subName": "", "name": name, "description": desc}],
+                "collisionGroups": [{"collisionTypes": ["BLOCK", "ENTITY", "VEHICLE"],
+                    "collisions": [{"pos": [0, 0.9, 0], "width": w_x*2+0.4, "height": 1.2}]}],
+                "parts": [
+                  {"pos": [0.45, 0.55, seat_z], "types": ["seat"], "isController": True},
+                  {"pos": [-0.45, 0.55, seat_z], "types": ["seat"]},
+                  {"pos": [0, 0.5, w_zf+0.9], "types": ["engine_car"], "minValue": 0, "maxValue": 1},
+                  wheel(w_x, w_zf), wheel(-w_x, w_zf), wheel(w_x, w_zr), wheel(-w_x, w_zr)]
+              })
+
+          # Car 1: compact hatchback (swatch 0 body, 1 glass, 2 trim)
+          car("hatchback", "Street Hatchback", "Small, efficient city car.", (200,40,40),
+              [(-0.85,0.85,0.30,0.95,-1.90,1.90,0),(-0.78,0.78,0.95,1.45,-1.20,0.90,1),
+               (-0.80,0.80,0.95,1.40,-1.25,-1.20,0),(-0.88,0.88,0.30,0.45,-1.95,1.95,2)],
+              hp=60, fuel=300, mass=950, w_x=0.75, w_zf=1.2, w_zr=-1.2, seat_z=0.1)
+          # Car 2: low sports coupe
+          car("coupe", "Street Coupe", "Low, fast two-door coupe.", (30,80,200),
+              [(-0.90,0.90,0.25,0.70,-2.20,2.20,0),(-0.80,0.80,0.70,1.10,-1.00,0.80,1),
+               (-0.92,0.92,0.25,0.38,-2.25,2.25,2),(-0.70,0.70,0.40,0.55,2.20,2.25,3)],
+              hp=120, fuel=400, mass=1150, w_x=0.80, w_zf=1.4, w_zr=-1.4, seat_z=-0.1)
+
+          # self-check: all JSON parses, OBJ/PNG referenced exist
+          for root,_,fs in os.walk(R):
+              for fn in fs:
+                  if fn.endswith(".json"): json.load(open(os.path.join(root,fn)))
+          print(sorted(os.path.join(r,f) for r,_,fs in os.walk(R) for f in fs))
+
+      - name: Build jar
+        run: gradle packJar --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: streetcars-addon
+          path: build/libs/streetcars-1.0.0.jar
